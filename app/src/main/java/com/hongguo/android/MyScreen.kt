@@ -29,6 +29,9 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -52,6 +55,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -59,17 +63,22 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
@@ -1085,13 +1094,7 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                     color = Line.copy(alpha = 0.55f),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
-                SettingSwitch(
-                    title = "下一集预加载",
-                    subtitle = "提前准备少量内容，关闭可节省流量",
-                    checked = state.preloadNext,
-                    tag = "settings_preload",
-                    onChange = model::setPreloadNext,
-                )
+                PreloadNextSetting(state, model)
                 HorizontalDivider(
                     color = Line.copy(alpha = 0.55f),
                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -2333,6 +2336,91 @@ private fun NavBarStyleSetting(selected: NavBarStyle, onSelect: (NavBarStyle) ->
                 }
             }
         }
+    }
+}
+
+/** “下 [N] 集预加载”: the switch toggles preloading, the fill-in sets how many episodes ahead. */
+@Composable
+internal fun PreloadNextSetting(state: HongguoUiState, model: HongguoViewModel) {
+    var text by remember(state.preloadNextCount) { mutableStateOf(state.preloadNextCount.toString()) }
+    val focusManager = LocalFocusManager.current
+    fun commit() {
+        val parsed = text.toIntOrNull()
+        if (parsed == null) {
+            text = state.preloadNextCount.toString()
+        } else {
+            val normalized = normalizedPreloadNextCount(parsed)
+            text = normalized.toString()
+            if (normalized != state.preloadNextCount) model.setPreloadNextCount(normalized)
+        }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("下", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Box(
+                    Modifier
+                        .width(52.dp)
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Cream)
+                        .border(1.dp, Line, RoundedCornerShape(9.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicTextField(
+                        value = text,
+                        onValueChange = { input -> text = input.filter { it.isDigit() }.take(2) },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = Ink,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                        ),
+                        cursorBrush = SolidColor(Ink),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = {
+                            commit()
+                            focusManager.clearFocus()
+                        }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { if (!it.isFocused) commit() }
+                            .semantics { contentDescription = "预加载集数" }
+                            .testTag("settings_preload_count"),
+                    )
+                }
+                Text("集预加载", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Text(
+                "提前准备后面 ${state.preloadNextCount} 集的少量内容，关闭可节省流量，可填 1–$PRELOAD_NEXT_COUNT_MAX",
+                color = Muted,
+                fontSize = 12.sp,
+                lineHeight = 19.sp,
+            )
+        }
+        Switch(
+            checked = state.preloadNext,
+            onCheckedChange = model::setPreloadNext,
+            modifier = Modifier.testTag("settings_preload"),
+            colors = SwitchDefaults.colors(
+                uncheckedThumbColor = Muted,
+                uncheckedBorderColor = Muted,
+                uncheckedTrackColor = Cream,
+            ),
+        )
     }
 }
 

@@ -53,6 +53,18 @@ private const val PERIODIC_CLOUD_REPORT_INTERVAL_MS = 15_000L
 private const val PREF_LANDSCAPE_ASPECT = "player_aspect_mode"
 private const val PREF_PORTRAIT_ASPECT = "player_aspect_mode_portrait"
 
+/** How many upcoming episodes “下 N 集预加载” may prepare. Each one only warms a bounded head. */
+internal const val PRELOAD_NEXT_COUNT_MAX = 20
+
+internal fun normalizedPreloadNextCount(count: Int): Int = count.coerceIn(1, PRELOAD_NEXT_COUNT_MAX)
+
+/** Positions to preload after [currentPosition]: the next [count] episodes that exist. */
+internal fun preloadWindowPositions(currentPosition: Int, episodeCount: Int, count: Int): IntRange {
+    val first = currentPosition + 1
+    val last = minOf(episodeCount - 1, currentPosition + normalizedPreloadNextCount(count))
+    return if (first > last) IntRange.EMPTY else first..last
+}
+
 internal fun isPeriodicSaveDue(lastAtMs: Long, nowMs: Long, intervalMs: Long): Boolean =
     lastAtMs == 0L || nowMs < lastAtMs || nowMs - lastAtMs >= intervalMs
 
@@ -179,6 +191,8 @@ data class HongguoUiState(
     /** Shared by the preview and full player for this launch only. */
     val sessionSoundEnabled: Boolean = false,
     val preloadNext: Boolean = true,
+    /** Episodes ahead to preload when [preloadNext] is on; 1 keeps the old next-episode behaviour. */
+    val preloadNextCount: Int = 1,
     val preloadRecommend: Boolean = true,
     val feedFraming: FeedFraming = FeedFraming.AUTO,
     val autoPictureInPicture: Boolean = false,
@@ -260,6 +274,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         defaultMuted = preferences.getBoolean("default_muted", false),
         playbackOptions = PlaybackOptions.read(preferences),
         preloadNext = preferences.getBoolean("preload_next", true),
+        preloadNextCount = normalizedPreloadNextCount(preferences.getInt("preload_next_count", 1)),
         preloadRecommend = preferences.getBoolean("preload_recommend", true),
         feedFraming = FeedFraming.fromKey(preferences.getString("feed_framing", null)),
         autoPictureInPicture = preferences.getBoolean("auto_picture_in_picture", false),
@@ -322,7 +337,8 @@ class HongguoViewModel internal constructor(application: Application, castTransp
     private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var mediaJob: Job? = null
-    private var nextPreload: EpisodePreload? = null
+    /** Preloads for the upcoming window, keyed by episode id. The immediate next one may also sit in the player queue. */
+    private val nextPreloads = linkedMapOf<String, EpisodePreload>()
     private val adjacentEpisode = AdjacentEpisode(::releaseVideo)
     private val recommendationPreloads = RecommendationPreloads(
         viewModelScope, repository::details, ::preparePreviewSource,
@@ -1135,6 +1151,17 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         preferences.edit().putBoolean("preload_next", enabled).apply()
         mutableState.update { it.copy(preloadNext = enabled) }
         if (enabled) { prefetchAttemptedFor = -1; prefetchNext() } else discardPrefetch()
+    }
+
+    fun setPreloadNextCount(count: Int) {
+        val normalized = normalizedPreloadNextCount(count)
+        preferences.edit().putInt("preload_next_count", normalized).apply()
+        mutableState.update { it.copy(preloadNextCount = normalized) }
+        if (state.value.preloadNext) {
+            prefetchAttemptedFor = -1
+            prunePreloadsOutsideWindow()
+            prefetchNext()
+        }
     }
     fun setAutoPictureInPicture(enabled: Boolean) {
         preferences.edit { putBoolean("auto_picture_in_picture", enabled) }
@@ -1968,15 +1995,10 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         if (local == null) releaseDownload()
         val reusedQueued = current.queuedNextVideo?.takeIf { it.episodeId == episode.id }
         val staleQueued = current.queuedNextVideo?.takeIf { it !== reusedQueued }
-        if (reusedQueued != null) {
-            nextPreload?.discard()
-            nextPreload = null
-        } else if (nextPreload?.episodeId != episode.id) {
-            nextPreload?.discard()
-            nextPreload = null
-        }
-        val preload = nextPreload
-        nextPreload = null
+        // Consume this episode's preload; keep the rest of the window, drop anything now outside it.
+        val preload = nextPreloads.remove(episode.id)?.also { if (reusedQueued != null) it.discard() }
+            ?.takeIf { reusedQueued == null }
+        prunePreloadsOutsideWindow(detail, position)
         if (fromImmersiveFeed && local != null) immersivePlayback.discardOffer()
         val ready = reusedQueued ?: preload?.takeReady()
             ?: (if (local == null) adjacentEpisode.take(episode.id) else null)
@@ -2227,41 +2249,85 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         current.playerOpen && !current.offlinePlayback && (playerForeground || (current.backgroundPlayback && current.autoPlayNext)) &&
             current.preloadNext && !current.sleepTimer.blocksAutoAdvance && current.playbackError == null
 
+    /** Drop preloads that fell out of the “下 N 集” window (jump, count change, new drama). */
+    private fun prunePreloadsOutsideWindow(
+        detail: DramaDetail? = state.value.detail,
+        position: Int = state.value.episodePosition,
+    ) {
+        if (nextPreloads.isEmpty()) return
+        val keep = if (detail == null) emptySet() else
+            preloadWindowPositions(position, detail.episodes.size, state.value.preloadNextCount)
+                .map { detail.episodes[it].id }.toSet()
+        val iterator = nextPreloads.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.key !in keep) {
+                entry.value.discard()
+                iterator.remove()
+            }
+        }
+    }
+
     private fun prefetchNext() {
         val current = state.value
         if (!canPreloadNext(current) || !bufferReadyForPrefetch || !current.firstFrameRendered) return
         val requestId = current.video?.requestId ?: return
         val detail = current.detail ?: return
-        val episode = detail.episodes.getOrNull(current.episodePosition + 1) ?: return
-        if (current.queuedNextVideo?.episodeId == episode.id || nextPreload?.episodeId == episode.id) return
+        prunePreloadsOutsideWindow(detail, current.episodePosition)
+        val window = preloadWindowPositions(
+            current.episodePosition, detail.episodes.size, current.preloadNextCount)
+        if (window.isEmpty()) return
+        val nextEpisode = detail.episodes[window.first]
+        // A stale queued source (jumped elsewhere) must not reach the player queue.
+        val queued = current.queuedNextVideo
+        if (queued != null && queued.episodeId != nextEpisode.id) {
+            mutableState.update { it.copy(queuedNextVideo = null) }
+            releaseVideo(queued)
+        }
+        // An episode prepared while it was further ahead may already be ready to queue now.
+        if (state.value.queuedNextVideo?.episodeId != nextEpisode.id) {
+            nextPreloads[nextEpisode.id]?.takeReady()?.let { prepared ->
+                nextPreloads.remove(nextEpisode.id)
+                mutableState.update { it.copy(queuedNextVideo = prepared.copy(requestId = nextRequestId())) }
+            }
+        }
         if (prefetchAttemptedFor == requestId) return
         prefetchAttemptedFor = requestId
-        discardNext()
-        val preload = EpisodePreload(episode.id, ::releaseVideo)
-        nextPreload = preload
-        preload.start(viewModelScope,
-            prepare = {
-                val local = completedDownload(detail.id, episode.id)
-                local?.let { downloadManager.verifiedVideo(it) }
-                    ?: adjacentEpisode.take(episode.id)
-                    ?: repository.prepare(episode, detail.id, allowFallback = false, quality = current.playbackQuality) { _, _, _ -> }
-            },
-            warm = repository::warmNext,
-            warmAfterHandoff = true,
-            onReady = { prepared -> acceptPreloadedNext(requestId, episode.id, preload, prepared) })
+        for (position in window) {
+            val episode = detail.episodes[position]
+            if (state.value.queuedNextVideo?.episodeId == episode.id) continue
+            if (nextPreloads.containsKey(episode.id)) continue
+            val preload = EpisodePreload(episode.id, ::releaseVideo)
+            nextPreloads[episode.id] = preload
+            preload.start(viewModelScope,
+                prepare = {
+                    val local = completedDownload(detail.id, episode.id)
+                    local?.let { downloadManager.verifiedVideo(it) }
+                        ?: adjacentEpisode.take(episode.id)
+                        ?: repository.prepare(episode, detail.id, allowFallback = false, quality = current.playbackQuality) { _, _, _ -> }
+                },
+                warm = repository::warmNext,
+                warmAfterHandoff = true,
+                onReady = { prepared -> acceptPreloadedNext(episode.id, preload, prepared) },
+                onUnavailable = {
+                    // Let a later episode change retry this target instead of holding a dead slot.
+                    if (nextPreloads[episode.id] === preload) nextPreloads.remove(episode.id)
+                })
+        }
     }
 
     private fun acceptPreloadedNext(
-        forRequestId: Long,
         episodeId: String,
         preload: EpisodePreload,
         prepared: PreparedVideo,
     ): Boolean {
         val current = state.value
-        if (nextPreload !== preload || !canPreloadNext(current)) return false
-        if (current.video?.requestId != forRequestId) return false
+        if (nextPreloads[episodeId] !== preload || !canPreloadNext(current)) return false
+        // Only the immediate next episode joins the seamless player queue; further
+        // episodes stay in their preload slot until the window slides to them.
         val expectedNext = current.detail?.episodes?.getOrNull(current.episodePosition + 1) ?: return false
         if (expectedNext.id != episodeId) return false
+        if (current.queuedNextVideo?.episodeId == episodeId) return false
         // Keep the reader handle until the source is taken, superseded, or discarded.
         val previousQueued = current.queuedNextVideo
         val queued = prepared.copy(requestId = nextRequestId())
@@ -2295,8 +2361,9 @@ class HongguoViewModel internal constructor(application: Application, castTransp
 
         ++mediaVersion
         mediaJob?.cancel()
-        nextPreload?.discard()
-        nextPreload = null
+        // The queued source is playing now; preloads further ahead stay for the slid window.
+        nextPreloads.remove(nextEpisodeId)?.discard()
+        prunePreloadsOutsideWindow(detail, nextPosition)
         resumePreparationOnForeground = false
         bufferReadyForPrefetch = false
         prefetchAttemptedFor = -1
@@ -2340,7 +2407,10 @@ class HongguoViewModel internal constructor(application: Application, castTransp
     fun onQueuedNextFailed(requestId: Long) {
         val queued = state.value.queuedNextVideo ?: return
         if (queued.requestId != requestId) return
-        discardNext()
+        // Only the failed source goes; episodes preloaded further ahead are still usable.
+        nextPreloads.remove(queued.episodeId)?.discard()
+        mutableState.update { it.copy(queuedNextVideo = null) }
+        releaseVideo(queued)
     }
 
     private fun discardPrefetch() {
@@ -2349,8 +2419,8 @@ class HongguoViewModel internal constructor(application: Application, castTransp
     }
 
     private fun discardNext() {
-        nextPreload?.discard()
-        nextPreload = null
+        nextPreloads.values.forEach { it.discard() }
+        nextPreloads.clear()
         val queued = state.value.queuedNextVideo
         if (queued != null) {
             mutableState.update { it.copy(queuedNextVideo = null) }

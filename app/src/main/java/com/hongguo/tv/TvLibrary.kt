@@ -278,8 +278,8 @@ private fun MyPage(
                     onClick = { model.setAutoPlayNext(!state.autoPlayNext) },
                 )
                 TvSettingRow(
-                    title = "下一集预加载",
-                    subtitle = "提前缓冲下一集，缩短切集等待",
+                    title = "下 ${state.preloadNextCount} 集预加载",
+                    subtitle = "提前缓冲后面 ${state.preloadNextCount} 集，缩短切集等待；集数在手机端播放设置里填",
                     value = if (state.preloadNext) "已开启" else "已关闭",
                     activeValue = state.preloadNext,
                     onClick = { model.setPreloadNext(!state.preloadNext) },
@@ -544,7 +544,7 @@ private fun TvPlaybackSettings(
             onClick = { model.setAutoPlayNext(!state.autoPlayNext) },
         )
         TvSettingRow(
-            title = "下一集预加载",
+            title = "下 ${state.preloadNextCount} 集预加载",
             value = if (state.preloadNext) "开" else "关",
             activeValue = state.preloadNext,
             onClick = { model.setPreloadNext(!state.preloadNext) },
