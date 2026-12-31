@@ -14,6 +14,23 @@
 
 </div>
 
+## 关于这个 Fork
+
+本仓库 fork 自 [OOIUa/hongguo-android](https://github.com/OOIUa/hongguo-android)，感谢上游作者把红果短剧的安卓 / TV 端做得这么完整、还愿意开源——账号登录、播放历史、收藏、倍速、自动连播、弹幕这些功能都是上游的成果。这个 fork 只是在上游基础上改了一处自己想要的功能，其余保持原样。
+
+### 与上游的区别
+
+| 项目 | 上游原版 | 本 fork |
+| --- | --- | --- |
+| 预加载 | 「下一集预加载」开关，只预加载紧下一集 | 「下（填空）集预加载」：播放设置里填集数（1–20，默认 1），开关保留；预加载改为滑动窗口，播放时提前备好后面 N 集，切集后窗口跟着往后滑，紧下一集仍走无缝队列；TV 端显示「下 N 集预加载」，集数在手机端填 |
+| 签名 | 上游作者签名 | fork 自己的固定签名，**不能覆盖安装上游版**（需先卸载，本地数据会清除，建议先在 App 内备份）；本 fork 的后续版本可互相覆盖升级 |
+| 下载 | [上游 Releases](https://github.com/OOIUa/hongguo-android/releases) | [本 fork Releases](https://github.com/return0-29/hongguo-android/releases)（当前：[v0.9.4-beta.6-preload-n.1](https://github.com/return0-29/hongguo-android/releases/tag/v0.9.4-beta.6-preload-n.1)，基于上游 v0.9.4-beta.6） |
+| 应用内更新 | 指向官方更新源 | 仍指向上游更新源，下载的上游包因签名不同装不上；本 fork 请从上方 Releases 手动下载新版 |
+
+除上表外，功能、界面与使用方式与上游一致。想用原版或反馈原版问题，请到[上游仓库](https://github.com/OOIUa/hongguo-android)；以下为上游 README 原文。
+
+---
+
 ## 下载与安装
 
 当前正式版为 **v0.9.3**（versionCode 64），支持 Android **8.0 / API 26** 及以上（手机、平板与 Android TV / 电视盒子通用单包）。
